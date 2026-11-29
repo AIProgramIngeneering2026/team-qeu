@@ -1,0 +1,152 @@
+"""HTTP adapter for P4. Domain transitions remain inside Job/Dispatcher."""
+import os
+import sqlite3
+from typing import Any
+from uuid import UUID
+from fastapi import BackgroundTasks, FastAPI, Header, Request
+from starlette.exceptions import HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.openapi.utils import get_openapi
+from pydantic import BaseModel, ConfigDict, Field
+from .durable_service import DurableJobService
+from .errors import DomainError
+from .registry import Registry
+from .sqlite_repository import SQLiteJobRepository
+from .tools import CalculatorTool, TextTool
+from .job import Job
+
+class CreateJobRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: str
+    params: dict[str, Any]
+
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+    field: str | None = None
+
+class ApiError(BaseModel):
+    error: ErrorDetail
+
+class JobResponse(BaseModel):
+    id: str
+    operation: str
+    status: str
+    created_at: str
+    updated_at: str
+    result: dict[str, Any] | None = None
+    error: dict[str, Any] | None = None
+
+def _job_response(job: Job) -> dict:
+    data = {"id": job.id, "operation": job.operation, "status": job.status,
+            "created_at": job.created_at, "updated_at": job.updated_at}
+    if job.result is not None:
+        data["result"] = job.result
+    if job.error is not None:
+        data["error"] = job.error
+    return data
+
+def _error(status: int, code: str, message: str, field: str | None = None):
+    item = {"code": code, "message": message}
+    if field is not None:
+        item["field"] = field
+    return JSONResponse({"error": item}, status_code=status)
+
+def create_registry():
+    registry = Registry()
+    for name in sorted(CalculatorTool.OPERATIONS):
+        registry.register(name, CalculatorTool(name))
+    for name in sorted(TextTool.OPERATIONS):
+        registry.register(name, TextTool(name))
+    return registry
+
+def create_app(database: str | None = None) -> FastAPI:
+    db_path = database or os.environ.get("QEU_DB", "jobs.sqlite3")
+    repo = SQLiteJobRepository(db_path)
+    service = DurableJobService(create_registry(), repo)
+    app = FastAPI(title="Qeu Task Execution Service", version="0.4.0",
+                  description="P4 API over the P3 domain core, durable SQLite storage")
+
+    @app.middleware("http")
+    async def enforce_request_constraints(request: Request, call_next):
+        if request.method == "POST" and request.url.path == "/jobs":
+            if not request.headers.get("content-type", "").lower().startswith("application/json"):
+                return _error(415, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
+            size = request.headers.get("content-length")
+            if size is not None and size.isdecimal() and int(size) > 1024 * 1024:
+                return _error(413, "REQUEST_TOO_LARGE", "Request body exceeds 1 MiB")
+        return await call_next(request)
+
+    @app.exception_handler(HTTPException)
+    async def http_exception(request: Request, exc: HTTPException):
+        code = "METHOD_NOT_ALLOWED" if exc.status_code == 405 else "NOT_FOUND" if exc.status_code == 404 else "HTTP_ERROR"
+        return _error(exc.status_code, code, "Request cannot be fulfilled")
+
+    @app.exception_handler(DomainError)
+    async def domain_exception(request: Request, exc: DomainError):
+        status = 409 if exc.code == "INVALID_STATE_TRANSITION" else 400
+        return _error(status, exc.code, exc.message, exc.field)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception(request: Request, exc: RequestValidationError):
+        errors = exc.errors()
+        first = errors[0] if errors else {}
+        field = ".".join(str(x) for x in first.get("loc", []) if x not in ("body",))
+        return _error(400, "INVALID_PARAMS", "Invalid request parameters", field or None)
+
+    @app.exception_handler(Exception)
+    async def internal_exception(request: Request, exc: Exception):
+        # Never disclose SQL, local file paths, or tracebacks to the HTTP client.
+        return _error(500, "INTERNAL_ERROR", "Internal server error")
+
+    @app.post("/jobs", response_model=JobResponse, response_model_exclude_none=True,
+              status_code=202,
+              responses={200: {"model": JobResponse, "description": "Idempotent replay"},
+                         400: {"model": ApiError}, 409: {"model": ApiError},
+                         413: {"model": ApiError}, 415: {"model": ApiError},
+                         500: {"model": ApiError}})
+    async def create_job(request: Request, payload: CreateJobRequest,
+                         background_tasks: BackgroundTasks,
+                         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")):
+        if not request.headers.get("content-type", "").lower().startswith("application/json"):
+            return _error(415, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
+        if idempotency_key is not None and not 1 <= len(idempotency_key) <= 128:
+            return _error(400, "INVALID_PARAMS", "Idempotency-Key must have 1–128 characters", "Idempotency-Key")
+        try:
+            job, created = service.create(payload.operation, payload.params, idempotency_key)
+        except ValueError as exc:
+            if str(exc) == "IDEMPOTENCY_KEY_REUSED":
+                return _error(409, "IDEMPOTENCY_KEY_REUSED", "Key belongs to another request", "Idempotency-Key")
+            raise
+        if created:
+            background_tasks.add_task(service.run, job.id)
+        return JSONResponse(_job_response(job), status_code=202 if created else 200)
+
+    @app.get("/jobs/{job_id}", response_model=JobResponse, response_model_exclude_none=True,
+             responses={400: {"model": ApiError}, 404: {"model": ApiError}, 500: {"model": ApiError}})
+    def get_job(job_id: str):
+        try:
+            UUID(job_id)
+        except (ValueError, AttributeError):
+            return _error(400, "INVALID_ID", "Job id must be a UUID", "id")
+        try:
+            return _job_response(repo.get(job_id))
+        except KeyError:
+            return _error(404, "JOB_NOT_FOUND", "Job not found", "id")
+
+    # FastAPI documents 422 by default even though RequestValidationError is mapped to 400 here.
+    def checked_openapi():
+        if app.openapi_schema is None:
+            schema = get_openapi(title=app.title, version=app.version,
+                                 description=app.description, routes=app.routes)
+            for path_data in schema.get("paths", {}).values():
+                for operation in path_data.values():
+                    if isinstance(operation, dict):
+                        operation.get("responses", {}).pop("422", None)
+            app.openapi_schema = schema
+        return app.openapi_schema
+    app.openapi = checked_openapi
+    return app
+
+app = create_app()
