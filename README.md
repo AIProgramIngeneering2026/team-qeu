@@ -46,3 +46,17 @@ python -m task_service.export_openapi --check
 ## Практика 3: доменное ядро
 
 `task_service/job.py`, `registry.py`, `dispatcher.py`, `service.py`, `tools.py`, `repository.py` — независимое от HTTP доменное ядро. `InMemoryJobRepository` сохранён для модульных тестов P3. `SQLiteJobRepository` реализует постоянное хранение P4.
+
+## Практика 5: тестирование и CI
+
+Стратегия: [docs/testing.md](docs/testing.md). Для воспроизводимого тестового окружения (Python 3.13):
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m coverage erase
+python -m coverage run -m unittest discover -s tests -v
+python -m coverage report
+python -m task_service.export_openapi --check
+```
+
+Порог покрытия строк и ветвей — 90% (`.coveragerc`). GitHub Actions запускает те же проверки при каждом Pull Request и при push в `main`. В правилах защиты `main` проверка `tests` должна быть обязательной для слияния.
