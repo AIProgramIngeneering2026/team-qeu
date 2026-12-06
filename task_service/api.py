@@ -104,7 +104,7 @@ def create_app(database: str | None = None) -> FastAPI:
               status_code=202,
               responses={200: {"model": JobResponse, "description": "Idempotent replay"},
                          400: {"model": ApiError}, 409: {"model": ApiError},
-                         413: {"model": ApiError}, 415: {"model": ApiError},
+                         413: {"model": ApiError, "description": "Content Too Large"}, 415: {"model": ApiError},
                          500: {"model": ApiError}})
     async def create_job(request: Request, payload: CreateJobRequest,
                          background_tasks: BackgroundTasks,
