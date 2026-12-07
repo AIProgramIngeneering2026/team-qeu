@@ -15,6 +15,8 @@ from .registry import Registry
 from .sqlite_repository import SQLiteJobRepository
 from .tools import CalculatorTool, TextTool
 from .job import Job
+from .http_adapter import HTTPAdapter, RetryPolicy
+from .http_tool import HTTPTool
 
 class CreateJobRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -53,18 +55,21 @@ def _error(status: int, code: str, message: str, field: str | None = None):
         item["field"] = field
     return JSONResponse({"error": item}, status_code=status)
 
-def create_registry():
+def create_registry(provider_url: str | None = None, provider_policy: RetryPolicy | None = None):
     registry = Registry()
     for name in sorted(CalculatorTool.OPERATIONS):
         registry.register(name, CalculatorTool(name))
     for name in sorted(TextTool.OPERATIONS):
         registry.register(name, TextTool(name))
+    base_url = provider_url or os.environ.get("QEU_PROVIDER_URL", "http://127.0.0.1:8081")
+    registry.register("http.get", HTTPTool(HTTPAdapter(base_url, provider_policy)))
     return registry
 
-def create_app(database: str | None = None) -> FastAPI:
+def create_app(database: str | None = None, *, provider_url: str | None = None,
+               provider_policy: RetryPolicy | None = None) -> FastAPI:
     db_path = database or os.environ.get("QEU_DB", "jobs.sqlite3")
     repo = SQLiteJobRepository(db_path)
-    service = DurableJobService(create_registry(), repo)
+    service = DurableJobService(create_registry(provider_url, provider_policy), repo)
     app = FastAPI(title="Qeu Task Execution Service", version="0.4.0",
                   description="P4 API over the P3 domain core, durable SQLite storage")
 
