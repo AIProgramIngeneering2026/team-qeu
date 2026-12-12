@@ -2,7 +2,9 @@
 import os
 import sqlite3
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
+import logging
+from .events import emit
 from fastapi import BackgroundTasks, FastAPI, Header, Request
 from starlette.exceptions import HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -13,6 +15,7 @@ from .durable_service import DurableJobService
 from .errors import DomainError
 from .registry import Registry
 from .sqlite_repository import SQLiteJobRepository
+from .postgres_repository import PostgresJobRepository
 from .tools import CalculatorTool, TextTool
 from .job import Job
 from .http_adapter import HTTPAdapter, RetryPolicy
@@ -67,11 +70,12 @@ def create_registry(provider_url: str | None = None, provider_policy: RetryPolic
 
 def create_app(database: str | None = None, *, provider_url: str | None = None,
                provider_policy: RetryPolicy | None = None) -> FastAPI:
-    db_path = database or os.environ.get("QEU_DB", "jobs.sqlite3")
-    repo = SQLiteJobRepository(db_path)
+    db_path = database or os.environ.get("QEU_DATABASE_URL") or os.environ.get("QEU_DB", "jobs.sqlite3")
+    repo = (PostgresJobRepository(db_path) if db_path.startswith(("postgresql://", "postgres://"))
+            else SQLiteJobRepository(db_path))
     service = DurableJobService(create_registry(provider_url, provider_policy), repo)
     app = FastAPI(title="Qeu Task Execution Service", version="0.4.0",
-                  description="P4 API over the P3 domain core, durable SQLite storage")
+                  description="Job execution API with SQLite or PostgreSQL storage")
 
     @app.middleware("http")
     async def enforce_request_constraints(request: Request, call_next):
@@ -82,6 +86,24 @@ def create_app(database: str | None = None, *, provider_url: str | None = None,
             if size is not None and size.isdecimal() and int(size) > 1024 * 1024:
                 return _error(413, "REQUEST_TOO_LARGE", "Request body exceeds 1 MiB")
         return await call_next(request)
+
+    @app.middleware("http")
+    async def correlate_request(request: Request, call_next):
+        # Do not trust incoming IDs: each request gets a new server-generated ID.
+        correlation_id = str(uuid4())
+        request.state.correlation_id = correlation_id
+        emit("request_started", correlation_id)
+        try:
+            response = await call_next(request)
+        except Exception:
+            # Do not log exception messages, paths, request bodies or headers.
+            response = _error(500, "INTERNAL_ERROR", "Internal server error")
+        response.headers["X-Correlation-ID"] = correlation_id
+        emit("request_finished", correlation_id,
+             job_id=getattr(request.state, "job_id", None),
+             status_code=response.status_code,
+             level=logging.ERROR if response.status_code >= 500 else logging.INFO)
+        return response
 
     @app.exception_handler(HTTPException)
     async def http_exception(request: Request, exc: HTTPException):
@@ -105,6 +127,29 @@ def create_app(database: str | None = None, *, provider_url: str | None = None,
         # Never disclose SQL, local file paths, or tracebacks to the HTTP client.
         return _error(500, "INTERNAL_ERROR", "Internal server error")
 
+    @app.get("/live")
+    def live():
+        return {"status": "alive"}
+
+    @app.get("/ready", responses={503: {"description": "Database unavailable"}})
+    def ready(request: Request):
+        try:
+            repo.check_ready()
+        except Exception:
+            emit("readiness_failed", request.state.correlation_id,
+                 level=logging.WARNING, error_code="DATABASE_UNAVAILABLE")
+            return JSONResponse({"status": "not_ready"}, status_code=503)
+        return {"status": "ready"}
+
+    def run_background(job_id: str, correlation_id: str) -> None:
+        try:
+            service.run(job_id, correlation_id)
+        except Exception:
+            # Response has already been sent. Never log DB exception details or payloads.
+            # This event does not claim that a final state was persisted.
+            emit("job_execution_interrupted", correlation_id, job_id=job_id,
+                 error_code="BACKGROUND_EXECUTION_ERROR", level=logging.ERROR)
+
     @app.post("/jobs", response_model=JobResponse, response_model_exclude_none=True,
               status_code=202,
               responses={200: {"model": JobResponse, "description": "Idempotent replay"},
@@ -124,19 +169,26 @@ def create_app(database: str | None = None, *, provider_url: str | None = None,
             if str(exc) == "IDEMPOTENCY_KEY_REUSED":
                 return _error(409, "IDEMPOTENCY_KEY_REUSED", "Key belongs to another request", "Idempotency-Key")
             raise
+        request.state.job_id = job.id
+        emit("job_created" if created else "job_replayed", request.state.correlation_id,
+             job_id=job.id, operation=job.operation, outcome=job.status)
         if created:
-            background_tasks.add_task(service.run, job.id)
+            background_tasks.add_task(run_background, job.id, request.state.correlation_id)
         return JSONResponse(_job_response(job), status_code=202 if created else 200)
 
     @app.get("/jobs/{job_id}", response_model=JobResponse, response_model_exclude_none=True,
              responses={400: {"model": ApiError}, 404: {"model": ApiError}, 500: {"model": ApiError}})
-    def get_job(job_id: str):
+    def get_job(request: Request, job_id: str):
         try:
             UUID(job_id)
         except (ValueError, AttributeError):
             return _error(400, "INVALID_ID", "Job id must be a UUID", "id")
         try:
-            return _job_response(repo.get(job_id))
+            job = repo.get(job_id)
+            request.state.job_id = job.id
+            emit("job_status_read", request.state.correlation_id, job_id=job.id,
+                 operation=job.operation, outcome=job.status)
+            return _job_response(job)
         except KeyError:
             return _error(404, "JOB_NOT_FOUND", "Job not found", "id")
 

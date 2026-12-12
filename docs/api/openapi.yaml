@@ -1,9 +1,31 @@
 openapi: 3.1.0
 info:
   title: Qeu Task Execution Service
-  description: P4 API over the P3 domain core, durable SQLite storage
+  description: Job execution API with SQLite or PostgreSQL storage
   version: 0.4.0
 paths:
+  /live:
+    get:
+      summary: Live
+      operationId: live_live_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  /ready:
+    get:
+      summary: Ready
+      operationId: ready_ready_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '503':
+          description: Database unavailable
   /jobs:
     post:
       summary: Create Job
@@ -49,11 +71,11 @@ paths:
                 $ref: '#/components/schemas/ApiError'
           description: Conflict
         '413':
+          description: Content Too Large
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
-          description: Content Too Large
         '415':
           content:
             application/json:
