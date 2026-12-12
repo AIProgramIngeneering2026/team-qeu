@@ -33,6 +33,11 @@ class SQLiteJobRepository:
         job._status = row["status"]
         return job
 
+    def check_ready(self) -> None:
+        with closing(self._connect()) as con, con:
+            con.execute("SELECT id FROM jobs LIMIT 0")
+            con.execute("SELECT key FROM idempotency_keys LIMIT 0")
+
     def add(self, job: Job) -> None:
         with closing(self._connect()) as con, con:
             con.execute("""INSERT INTO jobs(id,operation,params_json,status,result_json,error_json,created_at,updated_at)

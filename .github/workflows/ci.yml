@@ -12,6 +12,22 @@ jobs:
   tests:
     name: tests
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qeu
+          POSTGRES_PASSWORD: local-demo-only
+          POSTGRES_DB: qeu
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qeu -d qeu"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 20
+    env:
+      QEU_TEST_POSTGRES_DSN: postgresql://qeu:local-demo-only@127.0.0.1:5432/qeu
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
