@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID, uuid4
 import logging
 from .events import emit
+from .proposals import install_routes
 from fastapi import BackgroundTasks, FastAPI, Header, Request
 from starlette.exceptions import HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -69,7 +70,7 @@ def create_registry(provider_url: str | None = None, provider_policy: RetryPolic
     return registry
 
 def create_app(database: str | None = None, *, provider_url: str | None = None,
-               provider_policy: RetryPolicy | None = None) -> FastAPI:
+               provider_policy: RetryPolicy | None = None, agent=None) -> FastAPI:
     db_path = database or os.environ.get("QEU_DATABASE_URL") or os.environ.get("QEU_DB", "jobs.sqlite3")
     repo = (PostgresJobRepository(db_path) if db_path.startswith(("postgresql://", "postgres://"))
             else SQLiteJobRepository(db_path))
@@ -79,7 +80,7 @@ def create_app(database: str | None = None, *, provider_url: str | None = None,
 
     @app.middleware("http")
     async def enforce_request_constraints(request: Request, call_next):
-        if request.method == "POST" and request.url.path == "/jobs":
+        if request.method == "POST" and (request.url.path == "/jobs" or request.url.path.endswith("/decision")):
             if not request.headers.get("content-type", "").lower().startswith("application/json"):
                 return _error(415, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
             size = request.headers.get("content-length")
@@ -191,6 +192,8 @@ def create_app(database: str | None = None, *, provider_url: str | None = None,
             return _job_response(job)
         except KeyError:
             return _error(404, "JOB_NOT_FOUND", "Job not found", "id")
+
+    install_routes(app, repo, _error, ApiError, agent)
 
     # FastAPI documents 422 by default even though RequestValidationError is mapped to 400 here.
     def checked_openapi():

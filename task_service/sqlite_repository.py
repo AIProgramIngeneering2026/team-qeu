@@ -37,6 +37,8 @@ class SQLiteJobRepository:
         with closing(self._connect()) as con, con:
             con.execute("SELECT id FROM jobs LIMIT 0")
             con.execute("SELECT key FROM idempotency_keys LIMIT 0")
+            con.execute("SELECT id,job_id,advice_json FROM proposals LIMIT 0")
+            con.execute("SELECT proposal_id,choice,comment,decided_at FROM decisions LIMIT 0")
 
     def add(self, job: Job) -> None:
         with closing(self._connect()) as con, con:

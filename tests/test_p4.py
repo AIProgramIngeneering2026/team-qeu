@@ -82,7 +82,7 @@ class ApiTests(unittest.TestCase):
         apply_migrations(new_db)
         apply_migrations(new_db)
         with closing(sqlite3.connect(new_db)) as connection:
-            self.assertEqual([1], [r[0] for r in connection.execute("SELECT version FROM schema_migrations")])
+            self.assertEqual([1, 2], [r[0] for r in connection.execute("SELECT version FROM schema_migrations ORDER BY version")])
             self.assertTrue(connection.execute("SELECT name FROM sqlite_master WHERE name='jobs'").fetchone())
 
     def test_state_and_result_in_one_row_transaction(self):

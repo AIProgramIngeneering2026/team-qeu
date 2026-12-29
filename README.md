@@ -110,3 +110,21 @@ docker compose down
 `/live` возвращает 200 независимо от БД; `/ready` возвращает 200, когда обязательные таблицы доступны, и 503 при ошибке соединения или схемы. Каждый readiness-пробник открывает новое соединение. Остановка Compose сохраняет данные в volume. Не используйте `down -v` для реальных данных.
 
 Порядок проверки отключения БД и переноса демонстрационной записи: [docs/p7-storage.md](docs/p7-storage.md). PostgreSQL-интеграционные тесты запускаются при заданном `QEU_TEST_POSTGRES_DSN` и используют отдельные временные схемы; без этой переменной они пропускаются. Полная проверка покрытия выполняется с PostgreSQL, а не с пропущенными тестами.
+
+## Практика 8. Совет по завершённой Job
+
+В чистом клоне из корня проекта выполните команды ниже. После запуска дождитесь HTTP 200 от `/ready`.
+Демонстрация использует TestClient, локальный HTTP fake и временную SQLite. Полный прогон дополнительно проверяет PostgreSQL в изолированных схемах.
+
+```bash
+docker compose up --build -d
+curl -i http://127.0.0.1:8000/ready
+docker compose exec -T app python -m unittest tests.test_p8.DiagnosticDemo -v
+docker compose exec -T app sh -c 'export QEU_TEST_POSTGRES_DSN=$QEU_DATABASE_URL && python -m coverage run -m unittest discover -s tests -v'
+docker compose exec -T app python -m coverage report --precision=2
+docker compose exec -T app python -m task_service.export_openapi --check
+docker compose down
+```
+
+[План](docs/p8-plan.md) · [Контракт, журнал и проверка обновления P7 → P8](docs/p8.md).
+При запуске вне Compose примените миграции 001 и 002 штатной командой для своей БД.
