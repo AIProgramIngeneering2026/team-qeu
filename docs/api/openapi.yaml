@@ -124,8 +124,175 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
           description: Internal Server Error
+  /jobs/{job_id}/analysis:
+    post:
+      summary: Request Analysis
+      operationId: request_analysis_jobs__job_id__analysis_post
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Job Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proposal'
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Bad Request
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Conflict
+        '502':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Bad Gateway
+        '504':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Gateway Timeout
+  /jobs/{job_id}/proposal:
+    get:
+      summary: Get Proposal
+      operationId: get_proposal_jobs__job_id__proposal_get
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Job Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proposal'
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Bad Request
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+  /proposals/{proposal_id}/decision:
+    post:
+      summary: Decide
+      operationId: decide_proposals__proposal_id__decision_post
+      parameters:
+      - name: proposal_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Proposal Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Decision'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proposal'
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Bad Request
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Conflict
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Content Too Large
+        '415':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unsupported Media Type
 components:
   schemas:
+    Advice:
+      properties:
+        action:
+          type: string
+          enum:
+          - review_result
+          - check_provider
+          title: Action
+        reason:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Reason
+        evidence:
+          items:
+            $ref: '#/components/schemas/Evidence'
+          type: array
+          minItems: 1
+          title: Evidence
+        confidence:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Confidence
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      - reason
+      - evidence
+      - confidence
+      title: Advice
     ApiError:
       properties:
         error:
@@ -149,6 +316,26 @@ components:
       - operation
       - params
       title: CreateJobRequest
+    Decision:
+      properties:
+        choice:
+          type: string
+          enum:
+          - accept
+          - reject
+          title: Choice
+        comment:
+          type: string
+          maxLength: 500
+          minLength: 1
+          pattern: \S
+          title: Comment
+      additionalProperties: false
+      type: object
+      required:
+      - choice
+      - comment
+      title: Decision
     ErrorDetail:
       properties:
         code:
@@ -167,6 +354,24 @@ components:
       - code
       - message
       title: ErrorDetail
+    Evidence:
+      properties:
+        field:
+          type: string
+          enum:
+          - operation
+          - status
+          - error_code
+          title: Field
+        value:
+          type: string
+          title: Value
+      additionalProperties: false
+      type: object
+      required:
+      - field
+      - value
+      title: Evidence
     HTTPValidationError:
       properties:
         detail:
@@ -213,6 +418,60 @@ components:
       - created_at
       - updated_at
       title: JobResponse
+    Proposal:
+      properties:
+        proposal_id:
+          type: string
+          title: Proposal Id
+        job_id:
+          type: string
+          title: Job Id
+        advice:
+          $ref: '#/components/schemas/Advice'
+        status:
+          type: string
+          enum:
+          - pending
+          - accepted
+          - rejected
+          title: Status
+        decision:
+          anyOf:
+          - $ref: '#/components/schemas/SavedDecision'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - proposal_id
+      - job_id
+      - advice
+      - status
+      - decision
+      title: Proposal
+    SavedDecision:
+      properties:
+        choice:
+          type: string
+          enum:
+          - accept
+          - reject
+          title: Choice
+        comment:
+          type: string
+          maxLength: 500
+          minLength: 1
+          pattern: \S
+          title: Comment
+        decided_at:
+          type: string
+          title: Decided At
+      additionalProperties: false
+      type: object
+      required:
+      - choice
+      - comment
+      - decided_at
+      title: SavedDecision
     ValidationError:
       properties:
         loc:

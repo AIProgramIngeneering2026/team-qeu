@@ -107,7 +107,7 @@ class ApiIntegrationTests(unittest.TestCase):
         with closing(sqlite3.connect(db)) as con:
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue({'jobs', 'idempotency_keys', 'schema_migrations'} <= tables)
-            self.assertEqual([(1,)], con.execute('SELECT version FROM schema_migrations').fetchall())
+            self.assertEqual([(1,), (2,)], con.execute('SELECT version FROM schema_migrations ORDER BY version').fetchall())
 
     def test_repository_same_key_concurrent_creation_inserts_one_job(self):
         barrier = Barrier(2, timeout=5)

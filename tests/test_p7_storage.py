@@ -63,8 +63,7 @@ class HealthTests(unittest.TestCase):
                     transfer_main()
 
 
-@unittest.skipUnless(os.environ.get('QEU_TEST_POSTGRES_DSN'), 'QEU_TEST_POSTGRES_DSN not set (real PostgreSQL required)')
-class PostgresTests(unittest.TestCase):
+class IsolatedPostgres:
     def setUp(self):
         import psycopg
         from psycopg import sql
@@ -82,6 +81,9 @@ class PostgresTests(unittest.TestCase):
         self.dsn = urlunsplit(parts._replace(query=urlencode(query, quote_via=quote)))
         self.repo = PostgresJobRepository(self.dsn)
 
+
+@unittest.skipUnless(os.environ.get('QEU_TEST_POSTGRES_DSN'), 'QEU_TEST_POSTGRES_DSN not set (real PostgreSQL required)')
+class PostgresTests(IsolatedPostgres, unittest.TestCase):
     def test_migrations_and_health(self):
         with TestClient(create_app(self.dsn)) as client:
             self.assertEqual(200, client.get('/live').status_code)
@@ -92,7 +94,7 @@ class PostgresTests(unittest.TestCase):
             self.assertEqual({'status': 'ready'}, client.get('/ready').json())
             self.assertEqual(200, client.get('/live').status_code)
         with self.repo._connect() as con:
-            self.assertEqual([{'version': 1}], con.execute('SELECT version FROM schema_migrations').fetchall())
+            self.assertEqual([{'version': 1}, {'version': 2}], con.execute('SELECT version FROM schema_migrations ORDER BY version').fetchall())
 
     def test_api_persistence_idempotency_failure(self):
         apply_postgres_migrations(self.dsn)
